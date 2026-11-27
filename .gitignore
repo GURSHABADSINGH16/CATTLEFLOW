@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.pytest_cache/
+
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+
+backups/
+ShopBackups/
+*.bak
+*.backup
