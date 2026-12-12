@@ -1,145 +1,139 @@
-# Saves one bill: the sale, its lines, stock, and payments.
+"""Saving a bill. Everything is saved together in ONE transaction, or nothing is.
+
+    save_bill(customer_id, items, payments)  ->  {"sale_id", "bill_no", "total"}
+
+Each item is a dict:
+    {"product_id": 1, "quantity": 4, "rate": 100000}                        priced per bag
+    {"product_id": 2, "quantity": 4, "rate": 200000,
+     "rate_basis": "100kg", "weight_g": 198000}                             priced per 100 kg
+(quantity = bags; rate = paise per bag, or paise per 100 kg; weight_g = TOTAL grams of the line.)
+
+Each payment is {"method": "cash" or "upi", "amount": paise}.
+
+What is saved: the bill with the next bill number, a line for each item (with how it was priced),
+the bags taken out of stock, and the payments. It is refused (and nothing is saved) if a quantity
+is not above zero, if the stock is not enough, if the payments add up to more than the bill, or if
+a Walk-in customer does not pay in full.
+"""
 from datetime import date
 
 import db
+import pricing
+
+WALK_IN = "walk-in"
+METHODS = ("cash", "upi")
+
+
+def _whole(value):
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def save_bill(customer_id, items, payments):
-    """Save a bill. If any step fails, nothing is written.
-
-    items: [{"product_id", "quantity", "rate"}, ...]
-        quantity is gattas, rate is paise per gatta.
-    payments: [{"method", "amount"}, ...]
-        method is "cash" or "upi", amount is paise.
-    Returns a dict with sale_id, bill_no, and total (paise).
-    """
     if not items:
-        raise ValueError("A bill needs at least one item.")
-
-    # Work out each line before we touch the database.
-    lines = []
-    needed = {}
-    total = 0
-    for item in items:
-        product_id = item["product_id"]
-        quantity = item["quantity"]
-        rate = item["rate"]
-
-        # Gattas and paise are whole numbers. Reject fractions and negatives.
-        if not isinstance(quantity, int) or isinstance(quantity, bool):
-            raise ValueError("Quantity must be a whole number of gattas.")
-        if quantity <= 0:
-            raise ValueError("Quantity must be greater than zero.")
-        if not isinstance(rate, int) or isinstance(rate, bool):
-            raise ValueError("Rate must be a whole number of paise.")
-        if rate < 0:
-            raise ValueError("Rate cannot be negative.")
-
-        line_total = quantity * rate
-        total += line_total
-        lines.append((product_id, quantity, rate, line_total))
-        # Two lines of the same product both draw from the same stock.
-        needed[product_id] = needed.get(product_id, 0) + quantity
-
-    paid = 0
-    clean_payments = []
-    for payment in payments:
-        method = str(payment["method"]).strip().lower()
-        amount = payment["amount"]
-        if method not in ("cash", "upi"):
-            raise ValueError("Payment method must be cash or upi.")
-        if not isinstance(amount, int) or isinstance(amount, bool):
-            raise ValueError("Payment amount must be a whole number of paise.")
-        if amount <= 0:
-            raise ValueError("Payment amount must be greater than zero.")
-        paid += amount
-        clean_payments.append((method, amount))
-
-    # A customer cannot hand over more money than the bill.
-    if paid > total:
-        raise ValueError("Payments are more than the bill total.")
-
+        raise ValueError("Add at least one product to the bill.")
     conn = db.connect()
-    # We start and finish the transaction ourselves.
-    conn.isolation_level = None
+    conn.isolation_level = None  # we control BEGIN / COMMIT ourselves
     try:
-        # Lock now so the bill number and the stock check stay ours until commit.
         conn.execute("BEGIN IMMEDIATE")
         try:
-            customer = conn.execute(
-                "SELECT name FROM customers WHERE id = ?",
-                (customer_id,),
-            ).fetchone()
-            if customer is None:
-                raise ValueError("Customer not found.")
-
-            # Walk-in has no udhaar account, so the bill must be paid in full.
-            if customer[0] == "Walk-in" and paid != total:
-                raise ValueError("Walk-in customers must pay the full amount.")
-
-            # v_stock is the running total of gattas. A sale must not take it below zero.
-            for product_id, quantity in needed.items():
-                stock = conn.execute(
-                    "SELECT name, gattas_in_stock FROM v_stock WHERE product_id = ?",
-                    (product_id,),
-                ).fetchone()
-                if stock is None:
-                    raise ValueError("Product not found.")
-                if stock[1] - quantity < 0:
-                    raise ValueError(f"Not enough {stock[0]} in stock.")
-
-            # Next bill number. Voided bills keep their numbers, so we never reuse one.
-            row = conn.execute(
-                "SELECT COALESCE(MAX(bill_no), 0) + 1 FROM sales"
-            ).fetchone()
-            bill_no = row[0]
-            sale_date = date.today().isoformat()
-
-            cur = conn.execute(
-                """
-                INSERT INTO sales (bill_no, customer_id, sale_date, total)
-                VALUES (?, ?, ?, ?)
-                """,
-                (bill_no, customer_id, sale_date, total),
-            )
-            sale_id = cur.lastrowid
-
-            for product_id, quantity, rate, line_total in lines:
-                cur = conn.execute(
-                    """
-                    INSERT INTO sale_items
-                        (sale_id, product_id, quantity, rate, line_total)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (sale_id, product_id, quantity, rate, line_total),
-                )
-                sale_item_id = cur.lastrowid
-
-                # Stock is a sum. A sale is stored as a negative number of gattas.
-                conn.execute(
-                    """
-                    INSERT INTO stock_movements
-                        (product_id, move_date, kind, quantity, sale_item_id)
-                    VALUES (?, ?, 'sale', ?, ?)
-                    """,
-                    (product_id, sale_date, -quantity, sale_item_id),
-                )
-
-            for method, amount in clean_payments:
-                conn.execute(
-                    """
-                    INSERT INTO payments
-                        (customer_id, sale_id, pay_date, method, amount)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (customer_id, sale_id, sale_date, method, amount),
-                )
-
+            result = _save(conn, customer_id, items, payments or [])
             conn.execute("COMMIT")
-            return {"sale_id": sale_id, "bill_no": bill_no, "total": total}
-        except Exception:
-            # Any failed check or insert undoes the whole bill.
+            return result
+        except BaseException:
             conn.execute("ROLLBACK")
             raise
     finally:
         conn.close()
+
+
+def _save(conn, customer_id, items, payments):
+    customer = conn.execute(
+        "SELECT id, name FROM customers WHERE id = ? AND is_active = 1", (customer_id,)
+    ).fetchone()
+    if customer is None:
+        raise ValueError("Customer not found.")
+
+    # --- check every line and work out its amount ---
+    lines = []
+    for item in items:
+        product = conn.execute(
+            "SELECT id, name FROM products WHERE id = ?", (item.get("product_id"),)
+        ).fetchone()
+        if product is None:
+            raise ValueError("Product not found.")
+        quantity, rate = item.get("quantity"), item.get("rate")
+        if not _whole(quantity) or quantity <= 0:
+            raise ValueError("The number of bags for " + product[1] + " must be above zero.")
+        if not _whole(rate) or rate < 0:
+            raise ValueError("The rate for " + product[1] + " is not valid.")
+        basis = item.get("rate_basis", pricing.BAG)
+        pricing.check_basis(basis)
+        weight_g = item.get("weight_g") if basis == pricing.PER_100KG else None
+        if basis == pricing.PER_100KG and (not _whole(weight_g) or weight_g <= 0):
+            raise ValueError("Type the weight for " + product[1] + " (it is priced per 100 kg).")
+        lines.append({
+            "product_id": product[0], "name": product[1], "quantity": quantity, "rate": rate,
+            "basis": basis, "weight_g": weight_g,
+            "amount": pricing.line_total(basis, quantity, rate, weight_g),
+        })
+    total = sum(line["amount"] for line in lines)
+
+    # --- enough stock? (several lines of the same product are added together) ---
+    wanted = {}
+    names = {}
+    for line in lines:
+        wanted[line["product_id"]] = wanted.get(line["product_id"], 0) + line["quantity"]
+        names[line["product_id"]] = line["name"]
+    for product_id, bags in wanted.items():
+        in_stock = conn.execute(
+            "SELECT COALESCE(SUM(quantity), 0) FROM stock_movements WHERE product_id = ?", (product_id,)
+        ).fetchone()[0]
+        if bags > in_stock:
+            raise ValueError("Only " + str(in_stock) + " bags of " + names[product_id] + " in stock.")
+
+    # --- payments ---
+    paid = 0
+    for payment in payments:
+        if payment.get("method") not in METHODS:
+            raise ValueError("A payment must be cash or UPI.")
+        if not _whole(payment.get("amount")) or payment["amount"] <= 0:
+            raise ValueError("A payment amount must be above zero.")
+        paid += payment["amount"]
+    if paid > total:
+        raise ValueError("The payments add up to more than the bill total.")
+    if customer[1].strip().lower() == WALK_IN and paid != total:
+        raise ValueError("Walk-in customers must pay the full amount.")
+
+    # --- save ---
+    today = date.today().isoformat()
+    bill_no = conn.execute("SELECT COALESCE(MAX(bill_no), 0) + 1 FROM sales").fetchone()[0]
+    cur = conn.execute(
+        "INSERT INTO sales (bill_no, customer_id, sale_date, total) VALUES (?, ?, ?, ?)",
+        (bill_no, customer_id, today, total),
+    )
+    sale_id = cur.lastrowid
+    for line in lines:
+        item_id = conn.execute(
+            """
+            INSERT INTO sale_items (sale_id, product_id, quantity, rate, line_total, rate_basis, weight_g)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (sale_id, line["product_id"], line["quantity"], line["rate"], line["amount"],
+             line["basis"], line["weight_g"]),
+        ).lastrowid
+        conn.execute(
+            """
+            INSERT INTO stock_movements (product_id, move_date, kind, quantity, sale_item_id)
+            VALUES (?, ?, 'sale', ?, ?)
+            """,
+            (line["product_id"], today, -line["quantity"], item_id),
+        )
+    for payment in payments:
+        conn.execute(
+            """
+            INSERT INTO payments (customer_id, sale_id, pay_date, method, amount)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (customer_id, sale_id, today, payment["method"], payment["amount"]),
+        )
+    return {"sale_id": sale_id, "bill_no": bill_no, "total": total}

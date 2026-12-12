@@ -1,11 +1,11 @@
-"""Opens the New Sale screen on your REAL shop.db.
+"""Opens the New Sale screen on your REAL data (C:\\ShopData\\shop.db).
 
 Run it with:   py run_shop.py
 
-This is the real thing: every bill you save here goes into shop.db.
+This starts exactly like the packaged CattleFlow.exe does.
 For practice with made-up data use  py demo_run.py  instead.
-When this window is closed, a backup of shop.db is made automatically.
+When the window is closed, a backup is made automatically.
 """
-import new_sale
+import app_main
 
-new_sale.run("CattleFlow")
+app_main.main()

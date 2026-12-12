@@ -8,16 +8,18 @@ import os
 import sqlite3
 
 import db
+import migrate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEMO_DB = os.path.join(HERE, "demo.db")
 
 # Made-up practice data (rates are in paise: 200000 = Rs 2,000).
+# (name, rate in paise, bags in stock, how it is priced: 'bag' or '100kg')
 DEMO_PRODUCTS = [
-    ("Feed", 200000, 100),
-    ("Khal", 600000, 50),
-    ("Binola", 250000, 30),
-    ("Choker", 190000, 40),
+    ("Feed", 200000, 100, "bag"),
+    ("Khal", 350000, 50, "100kg"),
+    ("Binola", 280000, 30, "100kg"),
+    ("Choker", 190000, 40, "bag"),
 ]
 DEMO_CUSTOMERS = ["Walk-in", "Vikrant", "Hans Raj", "Ramesh"]
 
@@ -42,8 +44,9 @@ def _build_demo():
     conn = _connect_to(temp_path)
     for (statement,) in layout:
         conn.execute(statement)
-    for name, rate, stock in DEMO_PRODUCTS:
-        cur = conn.execute("INSERT INTO products (name, default_rate) VALUES (?, ?)", (name, rate))
+    migrate.ensure_schema(conn)  # in case shop.db has the older layout
+    for name, rate, stock, basis in DEMO_PRODUCTS:
+        cur = conn.execute("INSERT INTO products (name, default_rate, rate_basis) VALUES (?, ?, ?)", (name, rate, basis))
         conn.execute(
             "INSERT INTO stock_movements (product_id, move_date, kind, quantity, note) "
             "VALUES (?, date('now', 'localtime'), 'opening', ?, 'demo')",
@@ -65,10 +68,13 @@ def _build_demo():
 
 if not os.path.exists(DEMO_DB):
     _build_demo()
+_conn = _connect_to(DEMO_DB)
+migrate.ensure_schema(_conn)  # an older demo.db is brought up to date, nothing is lost
+_conn.close()
 
 # From here on, every part of the app talks to demo.db instead of shop.db.
 db.connect = lambda: _connect_to(DEMO_DB)
 
-import new_sale  # noqa: E402  (imported after the switch on purpose)
+import main_window  # noqa: E402  (imported after the switch on purpose)
 
-new_sale.run("CattleFlow - PRACTICE MODE (demo.db, not your real data)", backup_on_close=False)
+main_window.run("CattleFlow - PRACTICE MODE (demo.db, not your real data)", backup_on_close=False, print_to_pdf=True)

@@ -10,7 +10,6 @@ from PySide6.QtGui import QBrush, QColor, QKeySequence, QRegularExpressionValida
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
-    QDialog,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
@@ -20,6 +19,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 import operations
@@ -27,11 +27,9 @@ import reports
 from money import format_rupees, parse_rupees, plain_rupees
 
 
-class CustomersDialog(QDialog):
+class CustomersPage(QWidget):
     def __init__(self, parent=None, preselect=None):
-        super().__init__(parent)
-        self.setWindowTitle("Customers and payments")
-        self.resize(1040, 700)
+        super().__init__()
         self.rows = []         # every customer: dicts with customer_id, name, outstanding
         self.shown = []        # the ones matching the search box
         self.current_id = None
@@ -106,7 +104,10 @@ class CustomersDialog(QDialog):
 
         self.status = QLabel("")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setContentsMargins(24, 18, 24, 18)
+        page_title = QLabel("Customers")
+        page_title.setObjectName("title")
+        layout.addWidget(page_title)
         layout.addLayout(body, 1)
         layout.addWidget(self.status)
 
@@ -121,6 +122,17 @@ class CustomersDialog(QDialog):
             self.search.setFocus()
 
     # ------------------------------------------------------------------
+    def on_show(self):
+        self.reload()
+
+    def focus_first(self):
+        self.search.setFocus()
+
+    def open_customer(self, name):
+        """Open one customer by name (used when coming from New Sale)."""
+        self.search.setText(name)
+        self.pick_first()
+
     def say(self, text="", error=False):
         self.status.setStyleSheet("color: #c0392b;" if error else "color: #2f855a;")
         self.status.setText(text)
@@ -239,3 +251,6 @@ class CustomersDialog(QDialog):
         )
         self.search.setFocus()
         self.search.selectAll()
+
+
+CustomersDialog = CustomersPage  # the older name still works

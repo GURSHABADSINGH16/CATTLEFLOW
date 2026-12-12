@@ -18,11 +18,26 @@ def list_customers():
 
 
 def list_products():
-    """All active products as (id, name, default_rate_in_paise_or_None)."""
+    """All active products as (id, name, default_rate_or_None, rate_basis).
+
+    rate_basis is 'bag' (rate per bag) or '100kg' (rate per 100 kg).
+    """
     rows = _query(
-        "SELECT id, name, default_rate FROM products WHERE is_active = 1 ORDER BY name"
+        "SELECT id, name, default_rate, rate_basis FROM products WHERE is_active = 1 ORDER BY name"
     )
-    return [(row[0], row[1], row[2]) for row in rows]
+    return [(row[0], row[1], row[2], row[3]) for row in rows]
+
+
+def last_bag_grams(product_id):
+    """The weight per bag (grams) on the last per-100-kg bill line for this product, or None."""
+    rows = _query(
+        "SELECT weight_g, quantity FROM sale_items "
+        "WHERE product_id = ? AND rate_basis = '100kg' AND weight_g IS NOT NULL ORDER BY id DESC LIMIT 1",
+        (product_id,),
+    )
+    if not rows or not rows[0][1]:
+        return None
+    return round(rows[0][0] / rows[0][1])
 
 
 def rate_for(customer_id, product_id):

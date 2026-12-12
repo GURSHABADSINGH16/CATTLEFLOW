@@ -4,14 +4,16 @@ It uses SQLite's own backup method, which is safe even while the app has the
 database open. Each backup is a dated copy, checked for damage after it is made.
 Old backups are removed so only the newest ones are kept.
 
-EDIT THE FOLDERS BELOW. Keep at least one backup on a different drive (a USB
-stick or external disk) and never inside OneDrive.
+Folders are set in Admin > Shop (the list below is only used until you do that).
+Keep at least one backup on a different drive (a USB stick or external disk)
+and never inside OneDrive.
 """
 import os
 import sqlite3
 from datetime import datetime
 
 import db
+import settings
 
 # Where backups go. A folder that does not exist is created. A drive that is
 # not plugged in is skipped with a warning, and the other folders still work.
@@ -22,6 +24,13 @@ BACKUP_FOLDERS = [
 
 KEEP_NEWEST = 60  # how many backups to keep in each folder
 
+
+def configured_folders():
+    """Backup folders chosen in Admin > Shop (separated by ;), else the list above."""
+    text = settings.get("backup_folders").strip()
+    folders = [part.strip() for part in text.split(";") if part.strip()]
+    return folders or list(BACKUP_FOLDERS)
+
 PREFIX = "shop_"
 
 
@@ -30,7 +39,7 @@ def backup_database(folders=None, keep=KEEP_NEWEST):
 
     Each result is (folder, path or None, message).
     """
-    folders = BACKUP_FOLDERS if folders is None else folders
+    folders = configured_folders() if folders is None else folders
     stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     results = []
 

@@ -13,12 +13,12 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QCompleter,
-    QDialog,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -27,11 +27,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import backup
 import cash_ops
 import day_view
 import lookups
 import operations
 import pin_dialog
+import pricing
+import security
 import settings
 from money import format_rupees, parse_rupees
 from new_sale import find_names
@@ -48,11 +51,9 @@ SUMMARY_CARDS = [
 ]
 
 
-class AdminDialog(QDialog):
+class AdminPage(QWidget):
     def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Admin")
-        self.resize(900, 660)
+        super().__init__()
         self.products = []
         self.customers = []
         self.amount_rule = QRegularExpressionValidator(QRegularExpression(r"\d{0,9}(\.\d{0,2})?"), self)
@@ -69,10 +70,21 @@ class AdminDialog(QDialog):
         tabs.addTab(self._shop_tab(), "Shop")
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setContentsMargins(24, 18, 24, 18)
+        page_title = QLabel("Admin")
+        page_title.setObjectName("title")
+        layout.addWidget(page_title)
         layout.addWidget(tabs, 1)
         layout.addWidget(self.status)
         self.reload()
+
+    # ------------------------------------------------------------------
+    def on_show(self):
+        self.say("")
+        self.reload()
+
+    def focus_first(self):
+        pass
 
     # ------------------------------------------------------------------
     # Small helpers
@@ -153,7 +165,10 @@ class AdminDialog(QDialog):
         self.customer_model.setStringList([name for _, name in self.customers])
         self._fill(
             self.rates_table,
-            [(p[1], format_rupees(p[2]) if p[2] is not None else "not set") for p in self.products],
+            [
+                (p[1], pricing.BASIS_WORDS[p[3]], format_rupees(p[2]) if p[2] is not None else "not set")
+                for p in self.products
+            ],
         )
         self._fill(
             self.stock_table,
@@ -288,7 +303,7 @@ class AdminDialog(QDialog):
     # ------------------------------------------------------------------
     def _rates_tab(self):
         tab = QWidget()
-        self.rates_table = self._table(["Product", "Default rate (per bag)"])
+        self.rates_table = self._table(["Product", "Priced", "Default rate"])
 
         self.rate_product = self._name_field("Product", self.product_model)
         self.rate_value = self._amount_field("New default rate (₹)")
@@ -299,8 +314,15 @@ class AdminDialog(QDialog):
         self.special_value = self._amount_field("Special rate (₹)")
         self.special_value.returnPressed.connect(self.save_special_rate)
 
+        self.basis_product = self._name_field("Product", self.product_model)
+        self.basis_choice = QComboBox()
+        self.basis_choice.addItem("Rate per bag", pricing.BAG)
+        self.basis_choice.addItem("Rate per 100 kg", pricing.PER_100KG)
+        self.basis_value = self._amount_field("New rate (₹)")
+        self.basis_value.returnPressed.connect(self.save_basis)
+
         grid = QGridLayout()
-        grid.addWidget(QLabel("Change a default rate"), 0, 0, 1, 3)
+        grid.addWidget(QLabel("Change a default rate (in the way the product is already priced)"), 0, 0, 1, 3)
         grid.addWidget(self.rate_product, 1, 0)
         grid.addWidget(self.rate_value, 1, 1)
         grid.addWidget(self._button("Save", self.save_default_rate), 1, 2)
@@ -309,6 +331,11 @@ class AdminDialog(QDialog):
         grid.addWidget(self.special_product, 3, 1)
         grid.addWidget(self.special_value, 3, 2)
         grid.addWidget(self._button("Save special rate", self.save_special_rate), 4, 2)
+        grid.addWidget(QLabel("Change how a product is priced (per bag / per 100 kg)"), 5, 0, 1, 3)
+        grid.addWidget(self.basis_product, 6, 0)
+        grid.addWidget(self.basis_choice, 6, 1)
+        grid.addWidget(self.basis_value, 6, 2)
+        grid.addWidget(self._button("Change pricing", self.save_basis), 7, 2)
 
         layout = QVBoxLayout(tab)
         layout.addWidget(self.rates_table, 1)
@@ -323,7 +350,7 @@ class AdminDialog(QDialog):
         if not rate:
             self.say("Type a rate above zero.", error=True)
             return
-        message = "Default rate for " + product[1] + " is now " + format_rupees(rate) + "."
+        message = "Default rate for " + product[1] + " is now " + pricing.rate_text(product[3], rate) + "."
         if self._do(lambda: operations.set_product_rate(product[0], rate), message):
             self.rate_product.clear()
             self.rate_value.clear()
@@ -340,11 +367,42 @@ class AdminDialog(QDialog):
         if not rate:
             self.say("Type a rate above zero.", error=True)
             return
-        message = customer[1] + " now pays " + format_rupees(rate) + " for " + product[1] + "."
+        message = customer[1] + " now pays " + pricing.rate_text(product[3], rate) + " for " + product[1] + "."
         if self._do(lambda: operations.set_customer_rate(customer[0], product[0], rate), message):
             self.special_product.clear()
             self.special_value.clear()
             self.special_product.setFocus()
+
+    def save_basis(self):
+        """Switch a product between 'rate per bag' and 'rate per 100 kg' (needs a new rate)."""
+        product = self._pick_product(self.basis_product.text())
+        if product is None:
+            return
+        basis = self.basis_choice.currentData()
+        rate = parse_rupees(self.basis_value.text())
+        if not rate:
+            self.say("Type the new rate for the new pricing.", error=True)
+            return
+        if basis == product[3]:
+            self.say(product[1] + " is already priced " + pricing.BASIS_WORDS[basis] + ". Use 'Change a default rate' above.", error=True)
+            return
+        yes_no = QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        answer = QMessageBox.question(
+            self,
+            "Change how " + product[1] + " is priced?",
+            product[1] + " will be priced " + pricing.rate_text(basis, rate) + ".\n\n"
+            "Any special customer rates for this product will be removed (they were in the old unit).\n"
+            "Bills already made are not changed.",
+            yes_no,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        message = product[1] + " is now priced " + pricing.rate_text(basis, rate) + "."
+        if self._do(lambda: pricing.set_basis(product[0], basis, rate, security.admin_user_id()), message):
+            self.basis_product.clear()
+            self.basis_value.clear()
+            self.basis_product.setFocus()
 
     # ------------------------------------------------------------------
     # Stock tab
@@ -397,22 +455,33 @@ class AdminDialog(QDialog):
     # ------------------------------------------------------------------
     def _products_tab(self):
         tab = QWidget()
+        self.new_product_basis = QComboBox()
+        self.new_product_basis.addItem("Rate per bag", pricing.BAG)
+        self.new_product_basis.addItem("Rate per 100 kg", pricing.PER_100KG)
+        self.new_product_basis.currentIndexChanged.connect(lambda *_: self._new_product_words())
         self.new_product_name = QLineEdit()
         self.new_product_name.setPlaceholderText("New product name")
-        self.new_product_rate = self._amount_field("Default rate (₹), optional")
+        self.new_product_rate = self._amount_field("Default rate per bag (₹), optional")
         self.new_product_name.returnPressed.connect(lambda: self.new_product_rate.setFocus())
         self.new_product_rate.returnPressed.connect(self.add_product)
 
         grid = QGridLayout()
-        grid.addWidget(QLabel("Add a new product you sell"), 0, 0, 1, 3)
-        grid.addWidget(self.new_product_name, 1, 0)
-        grid.addWidget(self.new_product_rate, 1, 1)
-        grid.addWidget(self._button("Add product", self.add_product), 1, 2)
+        grid.addWidget(QLabel("Add a new product you sell: first choose how it is priced"), 0, 0, 1, 4)
+        grid.addWidget(self.new_product_basis, 1, 0)
+        grid.addWidget(self.new_product_name, 1, 1)
+        grid.addWidget(self.new_product_rate, 1, 2)
+        grid.addWidget(self._button("Add product", self.add_product), 1, 3)
 
         layout = QVBoxLayout(tab)
         layout.addLayout(grid)
         layout.addStretch(1)
         return tab
+
+    def _new_product_words(self):
+        if self.new_product_basis.currentData() == pricing.PER_100KG:
+            self.new_product_rate.setPlaceholderText("Default rate per 100 kg (₹), optional")
+        else:
+            self.new_product_rate.setPlaceholderText("Default rate per bag (₹), optional")
 
     def add_product(self):
         name = self.new_product_name.text().strip()
@@ -425,7 +494,9 @@ class AdminDialog(QDialog):
             if not rate:
                 self.say("The rate must be above zero, or leave it empty.", error=True)
                 return
-        if self._do(lambda: operations.add_product(name, rate), "Added product " + name + "."):
+        basis = self.new_product_basis.currentData()
+        message = "Added product " + name + " (" + pricing.BASIS_WORDS[basis] + ")."
+        if self._do(lambda: pricing.add_product(name, rate, basis, security.admin_user_id()), message):
             self.new_product_name.clear()
             self.new_product_rate.clear()
             self.new_product_name.setFocus()
@@ -540,8 +611,17 @@ class AdminDialog(QDialog):
         grid.addWidget(QLabel("Phone"), 3, 0)
         grid.addWidget(self.shop_phone_box, 3, 1)
         grid.addWidget(self._button("Save shop details", self.save_shop), 4, 1)
-        grid.addWidget(QLabel("Admin PIN"), 5, 0, 1, 2)
-        grid.addWidget(self._button("Change admin PIN", self.change_pin), 6, 1)
+        self.backup_box = QLineEdit()
+        self.backup_box.setPlaceholderText("For example  C:\\ShopBackups;E:\\ShopBackups")
+        self.backup_box.setText(";".join(backup.configured_folders()))
+        self.backup_box.returnPressed.connect(self.save_backup_folders)
+        grid.addWidget(QLabel("Backups (made automatically when the program closes)"), 5, 0, 1, 2)
+        grid.addWidget(QLabel("Folders"), 6, 0)
+        grid.addWidget(self.backup_box, 6, 1)
+        grid.addWidget(self._button("Save backup folders", self.save_backup_folders), 7, 1)
+        grid.addWidget(self._button("Back up now", self.backup_now), 8, 1)
+        grid.addWidget(QLabel("Admin PIN"), 9, 0, 1, 2)
+        grid.addWidget(self._button("Change admin PIN", self.change_pin), 10, 1)
         grid.setColumnStretch(1, 1)
 
         layout = QVBoxLayout(tab)
@@ -568,3 +648,28 @@ class AdminDialog(QDialog):
     def change_pin(self):
         if pin_dialog.change_pin(self):
             self.say("Admin PIN changed.")
+
+    def save_backup_folders(self):
+        text = ";".join(part.strip() for part in self.backup_box.text().split(";") if part.strip())
+        try:
+            settings.set_many({"backup_folders": text})
+        except Exception as error:
+            self.say(str(error), error=True)
+            return
+        self.say("Backup folders saved. Use Back up now to try them.")
+
+    def backup_now(self):
+        """Make a backup straight away and say where it went."""
+        try:
+            results = backup.backup_database()
+        except Exception as error:
+            self.say("Backup failed: " + str(error), error=True)
+            return
+        report = "  |  ".join(folder + ": " + message for folder, _, message in results)
+        if any(path for _, path, _ in results):
+            self.say(report)
+        else:
+            self.say("NO backup was saved.  " + report, error=True)
+
+
+AdminDialog = AdminPage  # the older name still works

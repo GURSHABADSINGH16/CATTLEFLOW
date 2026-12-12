@@ -5,7 +5,7 @@ All the real work (saving the bill, stock, payments) is done by billing.py.
 
 Keys:  Enter = next field.  Enter on an EMPTY Product box = go to payment.
        F2 full cash   F3 full UPI   F4 udhaar (nothing paid now)
-       F6 change rate   F8 remove last line   F9 customers   F10 admin   F11 bills   Ctrl+S save   Esc new bill
+       F6 change rate   F7 weight per bag / total   F8 remove last line   F9 customers   F10 admin   F11 bills   Ctrl+S save   Esc new bill
 """
 import os
 import sys
@@ -38,7 +38,9 @@ import backup
 import billing
 import lookups
 import operations
+import pricing
 import receipts
+import settings
 from money import format_rupees, parse_rupees, plain_rupees
 
 WALK_IN = "Walk-in"
@@ -86,6 +88,8 @@ class NewSaleWindow(QWidget):
         self.print_to_pdf = print_to_pdf  # practice mode saves PDFs instead of printing
         self.custom_rate = False  # True while a hand-typed rate is in the Rate box
         self.warned_for = None  # customer already warned about on this bill
+        mode = settings.get("weight_mode", "bag")
+        self.weight_mode = mode if mode in ("bag", "total") else "bag"  # how 'Weight observed' is typed
         self.setWindowTitle(title)
         self.resize(1080, 740)
         self.lines = []      # the products on the bill being made
@@ -106,7 +110,7 @@ class NewSaleWindow(QWidget):
         title.setObjectName("title")
         hint = QLabel(
             "Enter = next field   |   Enter on an empty Product box = go to payment   |   "
-            "F2 Full cash   F3 Full UPI   F4 Udhaar   |   F6 Change rate   F8 Remove last line   F9 Customers   F10 Admin   F11 Bills   |   "
+            "F2 Full cash   F3 Full UPI   F4 Udhaar   |   F6 Change rate   F7 Weight per bag / total   F8 Remove last line   F9 Customers   F10 Admin   F11 Bills   |   "
             "Ctrl+S Save   |   Esc New bill"
         )
         hint.setObjectName("hint")
@@ -136,6 +140,18 @@ class NewSaleWindow(QWidget):
         self.qty.setPlaceholderText("Bags")
         self.qty.setValidator(QIntValidator(1, 100000, self))
 
+        # Weight observed: shown only for a product priced per 100 kg.
+        weight_rule = QRegularExpressionValidator(QRegularExpression(r"\d{0,7}(\.\d{0,3})?"), self)
+        self.weight_label = QLabel("Weight observed (kg per bag)")
+        self.weight = QLineEdit()
+        self.weight.setPlaceholderText("kg")
+        self.weight.setValidator(weight_rule)
+        self.weight_hint = QLabel("")
+        self.weight_hint.setObjectName("hint")
+        self.rate_label = QLabel("Rate (₹ per bag)")
+        for widget in (self.weight_label, self.weight, self.weight_hint):
+            widget.setVisible(False)
+
         self.rate = QLineEdit()
         self.rate.setPlaceholderText("Rate")
         self.rate.setValidator(amount_rule)
@@ -147,20 +163,24 @@ class NewSaleWindow(QWidget):
         form.addWidget(QLabel("Customer"), 0, 0)
         form.addWidget(QLabel("Product"), 0, 1)
         form.addWidget(QLabel("Bags"), 0, 2)
-        form.addWidget(QLabel("Rate (₹ per bag)"), 0, 3)
+        form.addWidget(self.weight_label, 0, 3)
+        form.addWidget(self.rate_label, 0, 4)
         form.addWidget(self.customer, 1, 0)
         form.addWidget(self.product, 1, 1)
         form.addWidget(self.qty, 1, 2)
-        form.addWidget(self.rate, 1, 3)
+        form.addWidget(self.weight, 1, 3)
+        form.addWidget(self.rate, 1, 4)
         form.addWidget(self.stock_label, 2, 1)
+        form.addWidget(self.weight_hint, 2, 3)
         form.setColumnStretch(0, 3)
         form.setColumnStretch(1, 3)
         form.setColumnStretch(2, 1)
         form.setColumnStretch(3, 2)
+        form.setColumnStretch(4, 2)
 
         # --- the bill lines ---
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Product", "Bags", "Rate", "Amount"])
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Product", "Bags", "Weight (kg)", "Rate", "Amount"])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -225,6 +245,7 @@ class NewSaleWindow(QWidget):
         self.customer.returnPressed.connect(self.customer_done)
         self.product.returnPressed.connect(self.product_done)
         self.qty.returnPressed.connect(self.qty_done)
+        self.weight.returnPressed.connect(self.weight_done)
         self.rate.returnPressed.connect(self.rate_done)
         self.rate.textEdited.connect(lambda *_: self._mark_custom_rate())
         self.cash.returnPressed.connect(self.cash_done)
@@ -237,7 +258,8 @@ class NewSaleWindow(QWidget):
         # Tab goes through the boxes in this order.
         QWidget.setTabOrder(self.customer, self.product)
         QWidget.setTabOrder(self.product, self.qty)
-        QWidget.setTabOrder(self.qty, self.rate)
+        QWidget.setTabOrder(self.qty, self.weight)
+        QWidget.setTabOrder(self.weight, self.rate)
         QWidget.setTabOrder(self.rate, self.cash)
         QWidget.setTabOrder(self.cash, self.upi)
         QWidget.setTabOrder(self.upi, self.save_button)
@@ -249,10 +271,8 @@ class NewSaleWindow(QWidget):
             ("F3", self.full_upi),
             ("F4", self.udhaar),
             ("F6", self.edit_rate),
+            ("F7", self.toggle_weight_mode),
             ("F8", self.remove_last),
-            ("F9", self.open_customers),
-            ("F10", self.open_admin),
-            ("F11", self.open_bills),
             ("Ctrl+S", self.save),
             ("Esc", self.escape_pressed),
         )
@@ -290,7 +310,7 @@ class NewSaleWindow(QWidget):
         return lookups.stock_for(product_id) - on_bill
 
     def bill_total(self):
-        return sum(l["quantity"] * l["rate"] for l in self.lines)
+        return sum(l["amount"] for l in self.lines)
 
     def refresh_rate(self):
         """Fill the Rate box: this customer's own rate if they have one, else the default."""
@@ -310,6 +330,57 @@ class NewSaleWindow(QWidget):
             self.stock_label.setText("")
         else:
             self.stock_label.setText("In stock: " + str(self.available(product[0])) + " bags")
+
+    def uses_weight(self, product=None):
+        """True if this product is priced per 100 kg (so the weight is needed)."""
+        product = product or self.current_product()
+        return product is not None and product[3] == pricing.PER_100KG
+
+    def show_entry_fields(self):
+        """Show the weight box only for a product priced per 100 kg, and name the rate to match."""
+        weighed = self.uses_weight()
+        for widget in (self.weight_label, self.weight, self.weight_hint):
+            widget.setVisible(weighed)
+        self.rate_label.setText("Rate (₹ per 100 kg)" if weighed else "Rate (₹ per bag)")
+        if weighed:
+            self.update_weight_words()
+
+    def update_weight_words(self):
+        if self.weight_mode == "bag":
+            self.weight_label.setText("Weight observed (kg per bag)")
+            self.weight_hint.setText("F7: type the total weight instead")
+        else:
+            self.weight_label.setText("Weight observed (kg, total)")
+            self.weight_hint.setText("F7: type the weight per bag instead")
+
+    def toggle_weight_mode(self):
+        """F7: type the weight observed per bag, or as the total for the whole line."""
+        self.weight_mode = "total" if self.weight_mode == "bag" else "bag"
+        try:
+            settings.set_many({"weight_mode": self.weight_mode})
+        except Exception:
+            pass  # still switches for now, it just will not be remembered
+        self.weight.clear()
+        self.prefill_weight()
+        self.update_weight_words()
+        self.say("Weight is now typed " + ("per bag." if self.weight_mode == "bag" else "as the total for the line."))
+        if self.uses_weight():
+            self.weight.setFocus()
+
+    def prefill_weight(self):
+        """Per-bag mode: fill in the weight last used for this product, so Enter accepts it."""
+        product = self.current_product()
+        if product is None or not self.uses_weight(product) or self.weight_mode != "bag":
+            return
+        grams = None
+        for line in reversed(self.lines):  # first choice: the same product earlier on this bill
+            if line["product_id"] == product[0] and line["weight_g"]:
+                grams = round(line["weight_g"] / line["quantity"])
+                break
+        if grams is None:  # otherwise: the last saved bill with this product
+            grams = lookups.last_bag_grams(product[0])
+        if grams:
+            self.weight.setText(pricing.kg_text(grams))
 
     # ------------------------------------------------------------------
     # Entering a bill, field by field
@@ -376,23 +447,38 @@ class NewSaleWindow(QWidget):
         self.custom_rate = False
         self.refresh_rate()
         self.show_stock()
+        self.show_entry_fields()
+        self.weight.clear()
+        self.prefill_weight()
         self.say("")
         self.qty.setFocus()
 
     def qty_done(self):
-        """Enter on Bags adds the line using the rate already filled in.
-
-        If this product has no rate yet, the cursor goes to the Rate box instead.
-        """
+        """Enter on Bags: a product priced per 100 kg goes on to the weight box; any other
+        product is added using the rate already filled in (or asks for the rate if there is none)."""
         if self.qty.text().strip() == "":
             self.say("Type how many bags.", error=True)
             return
+        if self.uses_weight():
+            self.weight.setFocus()
+            self.weight.selectAll()
+        else:
+            self.rate_or_add()
+
+    def rate_or_add(self):
         if parse_rupees(self.rate.text()):
             self.rate_done()
         else:
             self.say("No rate set for this product yet. Type the rate and press Enter.")
             self.rate.setFocus()
             self.rate.selectAll()
+
+    def weight_done(self):
+        """Enter on the weight box."""
+        if pricing.parse_kg(self.weight.text()) is None:
+            self.say("Type the weight observed in kg (for example 49.5).", error=True)
+            return
+        self.rate_or_add()
 
     def edit_rate(self):
         """F6: jump to the Rate box to use a different rate on this bill only."""
@@ -428,17 +514,29 @@ class NewSaleWindow(QWidget):
             self.qty.setFocus()
             self.qty.selectAll()
             return
+        weight_g = None
+        if product[3] == pricing.PER_100KG:
+            entered = pricing.parse_kg(self.weight.text())
+            if entered is None:
+                self.say("Type the weight observed in kg.", error=True)
+                self.weight.setFocus()
+                return
+            weight_g = entered * quantity if self.weight_mode == "bag" else entered
         if product[2] is None:
             self.offer_default_rate(product, rate)
-        self.lines.append(
-            {"product_id": product[0], "name": product[1], "quantity": quantity, "rate": rate}
-        )
+        self.lines.append({
+            "product_id": product[0], "name": product[1], "quantity": quantity, "rate": rate,
+            "basis": product[3], "weight_g": weight_g,
+            "amount": pricing.line_total(product[3], quantity, rate, weight_g),
+        })
         self.refresh_lines()
         self.custom_rate = False
         self.product.clear()
         self.qty.clear()
+        self.weight.clear()
         self.rate.clear()
         self.stock_label.setText("")
+        self.show_entry_fields()
         self.say("Added " + str(quantity) + " x " + product[1] + ".")
         self.product.setFocus()
 
@@ -448,7 +546,7 @@ class NewSaleWindow(QWidget):
         answer = QMessageBox.question(
             self,
             "Save this rate?",
-            "Save " + format_rupees(rate) + " as the default rate for " + product[1]
+            "Save " + pricing.rate_text(product[3], rate) + " as the default rate for " + product[1]
             + "?\n\nNext time it will fill in automatically.",
             yes_no,
             QMessageBox.StandardButton.Yes,
@@ -474,11 +572,13 @@ class NewSaleWindow(QWidget):
         for line in self.lines:
             row = self.table.rowCount()
             self.table.insertRow(row)
+            weighed = line["basis"] == pricing.PER_100KG
             values = [
                 line["name"],
                 str(line["quantity"]),
-                format_rupees(line["rate"]),
-                format_rupees(line["quantity"] * line["rate"]),
+                pricing.kg_text(line["weight_g"]) if weighed else "-",
+                format_rupees(line["rate"]) + (" /100 kg" if weighed else " /bag"),
+                format_rupees(line["amount"]),
             ]
             for column, text in enumerate(values):
                 item = QTableWidgetItem(text)
@@ -585,7 +685,8 @@ class NewSaleWindow(QWidget):
             self.reload_lookups()
 
         items = [
-            {"product_id": l["product_id"], "quantity": l["quantity"], "rate": l["rate"]}
+            {"product_id": l["product_id"], "quantity": l["quantity"], "rate": l["rate"],
+             "rate_basis": l["basis"], "weight_g": l["weight_g"]}
             for l in self.lines
         ]
         payments = []
@@ -656,31 +757,21 @@ class NewSaleWindow(QWidget):
         if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
             self.refresh_from_database()
 
-    def open_admin(self):
-        import admin  # loaded only when needed
-        import pin_dialog
-
-        if not pin_dialog.require_admin(self):
-            self.say("Admin needs the admin PIN.", error=True)
-            return
-        admin.AdminDialog(self).exec()
+    def on_show(self):
+        """Called when this screen is shown: read rates, stock and customers again."""
+        self.say("")
         self.refresh_from_database()
 
-    def open_customers(self):
-        """F9: customer balances, history, and recording payments received."""
-        import customers_screen
+    def focus_first(self):
+        self.customer.setFocus()
+        self.customer.selectAll()
 
+    def known_customer_name(self):
+        """The customer typed in the box, if they are a real customer (not Walk-in)."""
         name = self.customer.text().strip()
-        known = name.lower() in self.customer_ids and name.lower() != WALK_IN.lower()
-        customers_screen.CustomersDialog(self, preselect=name if known else None).exec()
-        self.refresh_from_database()
-
-    def open_bills(self):
-        """F11: find a bill, reprint it, or cancel it."""
-        import bills_screen
-
-        bills_screen.BillsDialog(self).exec()
-        self.refresh_from_database()
+        if name.lower() in self.customer_ids and name.lower() != WALK_IN.lower():
+            return name
+        return None
 
     def closeEvent(self, event):
         """Make a backup when the program is closed."""
@@ -704,10 +795,12 @@ class NewSaleWindow(QWidget):
         self.refresh_lines()
         self.product.clear()
         self.qty.clear()
+        self.weight.clear()
         self.rate.clear()
         self.cash.clear()
         self.upi.clear()
         self.stock_label.setText("")
+        self.show_entry_fields()
         self.customer.setText(WALK_IN)
         self.say("")
         self.customer.setFocus()

@@ -33,6 +33,8 @@ def _test_connect():
 setup = _test_connect()
 for (statement,) in layout:
     setup.execute(statement)
+import migrate  # noqa: E402
+migrate.ensure_schema(setup)  # the copied layout may be an older one: bring it up to date
 setup.executemany("INSERT INTO products (name) VALUES (?)",
                   [("Feed",), ("Khal",), ("Binola",), ("Choker",)])
 setup.executemany("INSERT INTO customers (name) VALUES (?)",

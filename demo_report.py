@@ -43,7 +43,7 @@ if not sales["bills"]:
 for bill in sales["bills"]:
     print("\n  Bill No.", bill["bill_no"], "-", bill["customer"])
     for item in bill["items"]:
-        print("     ", item["product"], ":", item["quantity"], "x", rs(item["rate"]), "=", rs(item["line_total"]))
+        print("     ", item["product"], ":", item["quantity"], "bags =", rs(item["line_total"]))
     print("      Total", rs(bill["total"]), "| Paid", rs(bill["paid"]), "| Pending", rs(bill["pending"]))
 print("\n  TOTAL SALES:", rs(sales["total_sales"]))
 

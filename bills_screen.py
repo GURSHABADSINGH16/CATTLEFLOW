@@ -10,7 +10,6 @@ from datetime import date, timedelta
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QDialog,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -21,6 +20,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 import db
@@ -82,12 +82,10 @@ def bills_for_day(day):
     return bills
 
 
-class BillsDialog(QDialog):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.owner = parent  # the New Sale window, used for printing
-        self.setWindowTitle("Bills")
-        self.resize(1100, 640)
+class BillsPage(QWidget):
+    def __init__(self, owner=None):
+        super().__init__()
+        self.owner = owner  # the New Sale screen, used for printing
         self.all_bills = []
         self.shown = []
 
@@ -135,7 +133,10 @@ class BillsDialog(QDialog):
 
         self.status = QLabel("")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setContentsMargins(24, 18, 24, 18)
+        page_title = QLabel("Bills")
+        page_title.setObjectName("title")
+        layout.addWidget(page_title)
         layout.addLayout(nav)
         layout.addWidget(self.table, 1)
         layout.addLayout(buttons)
@@ -149,6 +150,12 @@ class BillsDialog(QDialog):
         self.table.setFocus()
 
     # ------------------------------------------------------------------
+    def on_show(self):
+        self.refresh()
+
+    def focus_first(self):
+        self.table.setFocus()
+
     def say(self, text="", error=False):
         self.status.setStyleSheet("color: #c0392b;" if error else "color: #2f855a;")
         self.status.setText(text)
@@ -250,3 +257,6 @@ class BillsDialog(QDialog):
             return
         self.refresh()
         self.say("Bill " + str(bill["bill_no"]) + " cancelled.")
+
+
+BillsDialog = BillsPage  # the older name still works

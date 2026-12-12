@@ -22,7 +22,8 @@ CREATE TABLE users (
 CREATE TABLE products (
     id            INTEGER PRIMARY KEY,
     name          TEXT NOT NULL UNIQUE,            -- Feed, Khal, Binola, Choker
-    default_rate  INTEGER,                         -- paise per gatta; NULL until you set it
+    default_rate  INTEGER,                         -- paise (per bag or per 100 kg, see rate_basis); NULL until you set it
+    rate_basis    TEXT NOT NULL DEFAULT 'bag',     -- 'bag' = rate per bag, '100kg' = rate per 100 kg
     is_active     INTEGER NOT NULL DEFAULT 1
 );
 
@@ -79,8 +80,10 @@ CREATE TABLE sale_items (
     sale_id       INTEGER NOT NULL REFERENCES sales(id),
     product_id    INTEGER NOT NULL REFERENCES products(id),
     quantity      INTEGER NOT NULL CHECK (quantity > 0),  -- gattas
-    rate          INTEGER NOT NULL CHECK (rate >= 0),     -- paise per gatta
-    line_total    INTEGER NOT NULL CHECK (line_total >= 0)
+    rate          INTEGER NOT NULL CHECK (rate >= 0),     -- paise per bag, or per 100 kg (see rate_basis)
+    line_total    INTEGER NOT NULL CHECK (line_total >= 0),
+    rate_basis    TEXT NOT NULL DEFAULT 'bag',            -- how this line was priced: 'bag' or '100kg'
+    weight_g      INTEGER                                 -- total grams of the line (per-100-kg lines only)
 );
 CREATE INDEX idx_sale_items_sale ON sale_items(sale_id);
 

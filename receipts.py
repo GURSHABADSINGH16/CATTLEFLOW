@@ -41,7 +41,7 @@ def load_receipt(sale_id):
             raise ValueError("This bill was cancelled, so it cannot be printed.")
         items = conn.execute(
             """
-            SELECT p.name, si.quantity, si.rate, si.line_total
+            SELECT p.name, si.quantity, si.rate, si.line_total, si.rate_basis, si.weight_g
             FROM sale_items si JOIN products p ON p.id = si.product_id
             WHERE si.sale_id = ? ORDER BY si.id
             """,
@@ -68,12 +68,19 @@ def load_receipt(sale_id):
         "total": sale[2],
         "customer": sale[5],
         "items": [
-            {"name": r[0], "quantity": r[1], "rate": r[2], "amount": r[3]} for r in items
+            {"name": r[0], "quantity": r[1], "rate": r[2], "amount": r[3], "basis": r[4], "weight_g": r[5]}
+            for r in items
         ],
         "payments": [{"method": r[0], "amount": r[1]} for r in payments],
         "paid": paid,
         "pending": sale[2] - paid,
     }
+
+
+def _kg(grams):
+    """49500 -> '49.5', 50000 -> '50'."""
+    text = format(grams / 1000, ".3f").rstrip("0").rstrip(".")
+    return text
 
 
 def _phone_line():
@@ -120,10 +127,14 @@ def _copy_html(data, label, last):
     esc = html.escape
     rows = ""
     for item in data["items"]:
+        weighed = item["basis"] == "100kg" and item["weight_g"]
+        weight_cell = _kg(item["weight_g"]) if weighed else "-"
+        rate_cell = format_rupees(item["rate"]) + (" per 100 kg" if item["basis"] == "100kg" else " per bag")
         rows += (
             "<tr><td>" + esc(item["name"]) + "</td>"
             "<td align='right'>" + str(item["quantity"]) + "</td>"
-            "<td align='right'>" + format_rupees(item["rate"]) + "</td>"
+            "<td align='right'>" + weight_cell + "</td>"
+            "<td align='right'>" + rate_cell + "</td>"
             "<td align='right'>" + format_rupees(item["amount"]) + "</td></tr>"
         )
 
@@ -156,7 +167,7 @@ def _copy_html(data, label, last):
         "<tr><td colspan='2'>Customer: <b>" + esc(data["customer"]) + "</b></td></tr></table>"
         "<hr>"
         "<table width='100%' cellspacing='0' cellpadding='3'>"
-        "<tr><td><b>Product</b></td><td align='right'><b>Bags</b></td>"
+        "<tr><td><b>Product</b></td><td align='right'><b>Bags</b></td><td align='right'><b>Kg</b></td>"
         "<td align='right'><b>Rate</b></td><td align='right'><b>Amount</b></td></tr>"
         + rows +
         "</table><hr>"
